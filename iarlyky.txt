@@ -1,0 +1,8 @@
+# Ярлики в меню програм. Кожен відкриває сторінку в браузері, вхід робиш сам.
+#   коротке ім'я | назва в меню | адреса
+claude-duet   | Claude Duet      | https://claude.ai/messages
+icloud        | iCloud           | https://www.icloud.com
+apple-music   | Apple Music      | https://music.apple.com
+microsoft-365 | Microsoft 365    | https://m365.cloud.microsoft
+outlook       | Outlook          | https://outlook.office.com
+github        | GitHub           | https://github.com

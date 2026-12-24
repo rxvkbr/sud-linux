@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""posta: окремий поштовик під кожну скриньку. integrator: огляд їх усіх у %.
+
+Кожна скринька має власний профіль Thunderbird і власний ярлик у меню,
+тож листи, паролі й контакти різних скриньок не перетинаються.
+Паролів ця команда не питає, не бачить і не зберігає: вхід робиш у Thunderbird.
+"""
+import argparse, json, os, re, shutil, sqlite3, subprocess, sys
+from pathlib import Path
+
+DIM = Path.home()
+KONF = Path(os.environ.get("XDG_CONFIG_HOME") or DIM / ".config") / "sud-minvaibvet"
+PERELIK = KONF / "posty.json"
+IARLYKY = Path(os.environ.get("XDG_DATA_HOME") or DIM / ".local/share") / "applications"
+
+PORADY = {
+    "gmail": "Gmail: набери адресу, Thunderbird сам відкриє вікно входу Google.",
+    "microsoft": "Microsoft 365: набери адресу, Thunderbird відкриє вхід Microsoft. "
+                 "Робоча чи студентська скринька може потребувати дозволу адміністратора.",
+    "icloud": "iCloud: звичайний пароль Apple не підійде. Створи окремий пароль для програм на "
+              "account.apple.com і введи його в Thunderbird сам.\n"
+              "   Вхідні: imap.mail.me.com, порт 993, SSL/TLS, ім'я: частина адреси iCloud до @\n"
+              "   Вихідні: smtp.mail.me.com, порт 587, STARTTLS, ім'я: повна адреса iCloud\n"
+              "   Про власний домен Apple тут окремо не пише. Спробуй ті самі сервери й ім'я входу основної скриньки.",
+    "insha": "Набери адресу, Thunderbird сам спробує знайти сервери.",
+}
+
+
+def stop(tekst):
+    sys.exit(tekst)
+
+
+def chytaty():
+    try:
+        return json.loads(PERELIK.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        stop(f"Не можу прочитати {PERELIK}: {e}")
+
+
+def pysaty(posty):
+    KONF.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tymch = PERELIK.with_suffix(".tmp")
+    tymch.write_text(json.dumps(posty, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tymch.chmod(0o600)
+    tymch.replace(PERELIK)
+
+
+def slug(t):
+    tabl = dict(zip("абвгґдеєжзиіїйклмнопрстуфхцчшщьюя",
+                    "a b v h g d e ie zh z y i i i k l m n o p r s t u f kh ts ch sh shch  iu ia"
+                    .split(" ")))
+    s = "".join(tabl.get(ch, ch) for ch in t.lower())
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:30].strip("-") or "skrynka"
+
+
+def thunderbird():
+    """(команда, тека для профілів). Snap бачить лише свою теку, тож профілі там."""
+    snap = Path("/snap/bin/thunderbird")
+    if snap.exists():
+        return str(snap), DIM / "snap/thunderbird/common/sud-posty"
+    prohrama = shutil.which("thunderbird")
+    if prohrama:
+        return prohrama, DIM / ".thunderbird-sud"
+    return None, None
+
+
+def znaity(posty, nazva):
+    for p in posty:
+        if nazva.casefold() in (p["nazva"].casefold(), p["id"]):
+            return p
+    stop(f"Скриньки «{nazva}» нема. Перелік: posta")
+
+
+def iarlyk(p):
+    return IARLYKY / f"sud-posta-{p['id']}.desktop"
+
+
+def zapysaty_iarlyk(p):
+    IARLYKY.mkdir(parents=True, exist_ok=True)
+    iarlyk(p).write_text(
+        "[Desktop Entry]\nType=Application\n"
+        f"Name=Пошта: {p['nazva']}\n"
+        f"Comment=Окремий поштовик лише для цієї скриньки\n"
+        f"Exec={Path(sys.argv[0]).resolve().parent / 'posta'} vidkryty {p['id']}\n"
+        f"Icon=thunderbird\nTerminal=false\nCategories=Network;Email;\n"
+        f"StartupWMClass=sud-posta-{p['id']}\n", encoding="utf-8")
+
+
+def zapustyty(p):
+    prohrama, _ = thunderbird()
+    if not prohrama:
+        stop("Thunderbird не встановлено. Запусти інсталятор суду або постав його сам.")
+    Path(p["profil"]).mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Окремий профіль = окремий процес. Якщо цей поштовик уже відкритий,
+    # Thunderbird просто покаже його вікно.
+    imia = f"sud-posta-{p['id']}"
+    subprocess.Popen([prohrama, "--name", imia, "--class", imia, "--profile", p["profil"]],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def dodaty(a):
+    nazva = " ".join(a.nazva.split())
+    if not nazva or len(nazva) > 40 or not nazva.isprintable() or "\\" in nazva:
+        stop("Назва має бути звичайним словом чи двома, до 40 знаків.")
+    if "@" in nazva:
+        stop("Дай скриньці назву, а не адресу, наприклад «Навчання». Адресу введеш у Thunderbird.")
+    posty = chytaty()
+    if any(p["nazva"].casefold() == nazva.casefold() for p in posty):
+        stop(f"Скринька «{nazva}» вже є. Відкрити: posta vidkryty \"{nazva}\"")
+    _, teka = thunderbird()
+    if not teka:
+        stop("Thunderbird не встановлено. Запусти інсталятор суду або постав його сам.")
+    osnova = nom = slug(nazva)
+    n = 2
+    while any(p["id"] == nom for p in posty) or (teka / nom).exists() and not a.stari_lysty:
+        nom, n = f"{osnova}-{n}", n + 1
+    p = {"id": nom, "nazva": nazva, "typ": a.typ, "profil": str(teka / nom)}
+    Path(p["profil"]).mkdir(parents=True, exist_ok=True, mode=0o700)
+    pysaty(posty + [p])
+    zapysaty_iarlyk(p)
+    print(f"Готово: «Пошта: {nazva}» є в меню програм.")
+    print(f"Відкрий її й увійди сам. {PORADY[a.typ]}")
+
+
+def spysok(a):
+    posty = chytaty()
+    if not posty:
+        print("Скриньок ще нема. Додати: posta dodaty \"Навчання\" gmail")
+        print("Типи: gmail, microsoft, icloud, insha")
+    for p in posty:
+        print(f"{p['nazva']:24} {p['typ']:10} {p['profil']}")
+
+
+def vidkryty(a):
+    zapustyty(znaity(chytaty(), a.nazva))
+
+
+def vsi(a):
+    posty = chytaty()
+    for p in posty:
+        zapustyty(p)
+    print(f"Відкриваю поштовиків: {len(posty)}")
+
+
+def prybraty(a):
+    posty = chytaty()
+    p = znaity(posty, a.nazva)
+    iarlyk(p).unlink(missing_ok=True)
+    pysaty([x for x in posty if x is not p])
+    print(f"«{p['nazva']}» прибрано з меню. Листи на диску лишились: {p['profil']}")
+
+
+def porakhuvaty(profil):
+    """(усього, прочитано) у «Вхідних» із локального покажчика Thunderbird, або None.
+
+    Читаємо лише лічильники: без паролів, без інтернету, без тексту листів.
+    """
+    baza = Path(profil) / "global-messages-db.sqlite"
+    if not baza.exists():
+        return None
+    # Відкритий Thunderbird тримає базу замкненою, тоді читаємо останній записаний стан.
+    for rezhym in ("mode=ro", "mode=ro&immutable=1"):
+        c = None
+        try:
+            c = sqlite3.connect(f"{baza.as_uri()}?{rezhym}", uri=True, timeout=1)
+            nomery = [str(r[0]) for r in c.execute(
+                "SELECT id FROM attributeDefinitions WHERE name = 'read'")]
+            if not nomery:
+                return None
+            usioho = prochytano = 0
+            for (atrybuty,) in c.execute(
+                    "SELECT m.jsonAttributes FROM messages m JOIN folderLocations f "
+                    "ON f.id = m.folderID WHERE m.deleted = 0 AND m.messageKey IS NOT NULL "
+                    "AND lower(f.folderURI) LIKE '%/inbox'"):
+                usioho += 1
+                dani = json.loads(atrybuty or "{}")
+                prochytano += any(dani.get(n) is True for n in nomery)
+            return usioho, prochytano
+        except (sqlite3.Error, ValueError):
+            continue
+        finally:
+            if c:
+                c.close()
+    return None
+
+
+def ohliad(a):
+    posty = chytaty()
+    if a.vidkryty:
+        return vsi(a)
+    print("Інтегратор пошт за %")
+    if not posty:
+        print("Інтегрувати поки нічого. Додати скриньку: posta dodaty \"Навчання\" gmail")
+        return
+    razom = zrobleno = 0
+    for p in posty:
+        r = porakhuvaty(p["profil"])
+        if not r or not r[0]:
+            print(f"  {p['nazva']:24} ще нема що рахувати: увійди в скриньку й дай Thunderbird прочитати пошту")
+            continue
+        usioho, prochytano = r
+        razom, zrobleno = razom + usioho, zrobleno + prochytano
+        print(f"  {p['nazva']:24} {100 * prochytano // usioho:3}%   чекають: {usioho - prochytano} з {usioho}")
+    if razom:
+        print(f"  {'Гонорар інтегратора':24} {100 * zrobleno // razom:3}%   платня листами, грошей нема")
+    print("Рахую прочитані листи у «Вхідних», які Thunderbird уже занотував на цьому комп'ютері.")
+
+
+def main():
+    if os.geteuid() == 0:
+        stop("Запусти без sudo: пошта належить тобі, а не адміністратору.")
+    if Path(sys.argv[0]).name == "integrator":
+        p = argparse.ArgumentParser(prog="integrator", description="Огляд усіх скриньок у %")
+        p.add_argument("--vidkryty", action="store_true", help="відкрити всі поштовики одразу")
+        return ohliad(p.parse_args())
+    p = argparse.ArgumentParser(prog="posta", description="Окремий поштовик під кожну скриньку")
+    p.set_defaults(f=spysok)
+    s = p.add_subparsers()
+    d = s.add_parser("dodaty", help="додати скриньку")
+    d.add_argument("nazva", help="твоя назва, не адреса")
+    d.add_argument("typ", nargs="?", choices=PORADY, default="insha")
+    d.add_argument("--stari-lysty", action="store_true",
+                   help="повернути скриньку, яку прибрано раніше, разом із її листами")
+    d.set_defaults(f=dodaty)
+    s.add_parser("spysok", help="перелік скриньок").set_defaults(f=spysok)
+    v = s.add_parser("vidkryty", help="відкрити одну скриньку")
+    v.add_argument("nazva")
+    v.set_defaults(f=vidkryty)
+    s.add_parser("vsi", help="відкрити всі").set_defaults(f=vsi)
+    r = s.add_parser("prybraty", help="прибрати з меню, листи лишаються на диску")
+    r.add_argument("nazva")
+    r.set_defaults(f=prybraty)
+    a = p.parse_args()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()

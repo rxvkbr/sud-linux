@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""kerovanist: хто яку посаду тримає в суді, і як її м'яко передати чи повернути.
+
+Посада дає доступ до своєї палати на цьому комп'ютері (група Linux).
+Ця команда не чіпає паролів, пошти, облікових записів і прав адміністратора.
+"""
+import argparse, configparser, datetime, grp, json, os, pwd, re, subprocess, sys
+from pathlib import Path
+
+KONF = Path(os.environ.get("SUD_SKLAD", "/etc/sud-minvaibvet/sklad.conf"))
+STAN = Path("/var/lib/sud-minvaibvet")
+TRYMACHI = STAN / "trymachi.json"
+ISTORIIA = STAN / "istoriia.log"
+PALATY = Path("/srv/minvaibvet")
+
+
+def stop(tekst):
+    sys.exit(tekst)
+
+
+def sklad():
+    c = configparser.ConfigParser(interpolation=None)
+    try:
+        if not c.read(KONF, encoding="utf-8"):
+            stop(f"Нема файлу {KONF}. Спершу запусти інсталятор суду.")
+    except configparser.Error as e:
+        stop(f"Помилка у складі суду, нічого не змінюю: {e}")
+    palaty, posady = {}, {}
+    for r in c.sections():
+        vyd, _, imia = r.partition(" ")
+        s = c[r]
+        if vyd == "палата":
+            p = {"назва": s.get("назва", imia), "для": s.get("для кого", ""), "де": s.get("де", ""),
+                 "група": s.get("група", ""), "тека": s.get("тека", ""), "права": s.get("права", "")}
+            if not p["де"]:
+                if not re.fullmatch(r"palata-[a-z0-9-]{1,24}", p["група"]):
+                    stop(f"[{r}]: група має бути на кшталт «palata-sud».")
+                if not re.fullmatch(r"[0-9]+-[a-z0-9-]+", p["тека"]):
+                    stop(f"[{r}]: тека має бути на кшталт «4-sud».")
+                if p["права"] not in ("3775", "3770"):
+                    stop(f"[{r}]: права бувають 3775 (читають усі) або 3770 (лише група).")
+            palaty[imia] = p
+        elif vyd == "посада":
+            if not re.fullmatch(r"[a-z0-9-]+", imia):
+                stop(f"[{r}]: ім'я посади пиши латинкою, наприклад «integrator».")
+            posady[imia] = {"назва": s.get("назва", imia), "палата": s.get("палата", ""),
+                            "передається": s.get("передається", "ні").lower() == "так"}
+        else:
+            stop(f"[{r}]: знаю лише «палата» і «посада».")
+    tut = [p for p in palaty.values() if not p["де"]]
+    for pole in ("група", "тека"):
+        if len({p[pole] for p in tut}) != len(tut):
+            stop(f"У двох палат однакова {pole}. Нічого не змінюю.")
+    for k, p in posady.items():
+        if p["палата"] not in palaty or palaty[p["палата"]]["де"]:
+            stop(f"[посада {k}]: палати «{p['палата']}» нема на цьому комп'ютері.")
+    return palaty, posady
+
+
+def stan():
+    try:
+        return json.loads(TRYMACHI.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"власник": "", "посади": {}, "гості": []}
+
+
+def zapysaty(s):
+    STAN.mkdir(parents=True, exist_ok=True)
+    tymch = TRYMACHI.with_suffix(".tmp")
+    tymch.write_text(json.dumps(s, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tymch.chmod(0o644)
+    tymch.replace(TRYMACHI)
+
+
+def istoriia(tekst):
+    STAN.mkdir(parents=True, exist_ok=True)
+    with ISTORIIA.open("a", encoding="utf-8") as f:
+        f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M}  {tekst}\n")
+
+
+def u_hrupi(khto, hrupa):
+    try:
+        return khto in grp.getgrnam(hrupa).gr_mem
+    except KeyError:
+        return False
+
+
+def zminyty_hrupu(khto, hrupa, dodaty):
+    if u_hrupi(khto, hrupa) != dodaty:
+        subprocess.run(["gpasswd", "-a" if dodaty else "-d", khto, hrupa],
+                       check=True, stdout=subprocess.DEVNULL)
+
+
+def zvirka(s, palaty, posady, khto, palata):
+    """Доступ до палати має той, хто тримає хоч одну її посаду або кого туди пропущено."""
+    maie = any(khto in s["посади"].get(k, []) for k, p in posady.items() if p["палата"] == palata)
+    druha = posady.get("vaibreiker", {}).get("палата")
+    maie = maie or (palata == druha and khto in s["гості"])
+    zminyty_hrupu(khto, palaty[palata]["група"], maie)
+
+
+def liudyna(imia):
+    try:
+        u = pwd.getpwnam(imia)
+    except KeyError:
+        stop(f"На цьому комп'ютері нема користувача «{imia}». Створи його в налаштуваннях системи.")
+    if not 1000 <= u.pw_uid < 60000:
+        stop(f"«{imia}» це службовий обліковий запис системи, посади йому не даю.")
+    return imia
+
+
+def vlasnyk_pytaie(s):
+    if os.geteuid() != 0:
+        stop("Для змін потрібен sudo: sudo kerovanist ...")
+    if not s["власник"]:
+        stop("Суд ще не засновано. Запусти інсталятор суду.")
+    khto = os.environ.get("SUDO_USER", "")
+    if khto != s["власник"]:
+        stop(f"Керованість передає лише {s['власник']}. Ніхто не підвищує сам себе.")
+
+
+def zhoda(a, pytannia):
+    print(pytannia)
+    if not a.tak:
+        try:
+            vidpovid = input("Робимо? Напиши «так»: ").strip().lower()
+        except EOFError:
+            vidpovid = ""
+        if vidpovid not in ("так", "т", "yes", "y"):
+            stop("Нічого не змінено.")
+
+
+def posada(posady, imia):
+    for k, p in posady.items():
+        if imia.casefold() in (k, p["назва"].casefold()):
+            return k, p
+    stop(f"Посади «{imia}» нема. Є такі: {', '.join(posady)}")
+
+
+def pokazaty(a):
+    palaty, posady = sklad()
+    s = stan()
+    print("Палати")
+    for n, p in palaty.items():
+        if p["де"]:
+            print(f"  {n:>4}  {p['назва']}: {p['для']}. Живе в {p['де']}, звідси не керується.")
+        else:
+            print(f"  {n:>4}  {p['назва']}: {p['для']}. {PALATY / p['тека']}")
+    print("Посади")
+    for k, p in posady.items():
+        trymaie = ", ".join(s["посади"].get(k, [])) or "ніхто"
+        kinets = "" if p["передається"] else " (не передається)"
+        print(f"  {k:12} {p['назва']}: {trymaie}{kinets}")
+    if s["гості"]:
+        print(f"Пропущені в другу палату: {', '.join(s['гості'])}")
+
+
+def zasnuvaty(a):
+    """Створює групи й теки палат. Наявних посад, файлів і людей не чіпає."""
+    if os.geteuid() != 0:
+        stop("Потрібен sudo.")
+    palaty, posady = sklad()
+    s = stan()
+    novyi = not s["власник"]
+    if novyi:
+        s["власник"] = liudyna(a.vlasnyk)
+    PALATY.mkdir(parents=True, exist_ok=True)
+    PALATY.chmod(0o755)
+    for p in palaty.values():
+        if p["де"]:
+            continue
+        nova_hrupa = False
+        try:
+            gid = grp.getgrnam(p["група"]).gr_gid
+        except KeyError:
+            subprocess.run(["groupadd", p["група"]], check=True)
+            gid, nova_hrupa = grp.getgrnam(p["група"]).gr_gid, True
+        teka = PALATY / p["тека"]
+        if teka.is_symlink():
+            stop(f"{teka} це посилання, а не тека. Нічого не змінюю.")
+        teka.mkdir(exist_ok=True)
+        os.chown(teka, 0, gid)
+        teka.chmod(int(p["права"], 8))
+        if novyi or nova_hrupa:
+            zminyty_hrupu(s["власник"], p["група"], True)
+        print(f"   {p['назва']}: {teka}")
+    for k in posady:
+        s["посади"].setdefault(k, [s["власник"]])
+    zapysaty(s)
+    if novyi:
+        istoriia(f"суд засновано, усі посади тримає {s['власник']}")
+
+
+def peredaty(a):
+    palaty, posady = sklad()
+    s = stan()
+    vlasnyk_pytaie(s)
+    k, p = posada(posady, a.posada)
+    komu = liudyna(a.komu)
+    if not p["передається"]:
+        stop(f"Посада «{p['назва']}» не передається, так записано у складі суду.")
+    if komu == s["власник"]:
+        stop(f"Собі посаду не передають. Повернути її: sudo kerovanist povernuty {k}")
+    if komu in s["посади"].get(k, []):
+        stop(f"{komu} уже тримає посаду «{p['назва']}».")
+    zhoda(a, f"{komu} отримає посаду «{p['назва']}» і доступ до палати «{palaty[p['палата']]['назва']}».\n"
+             "Ти теж лишаєшся на посаді, поки сам не відпустиш.")
+    s["посади"].setdefault(k, []).append(komu)
+    zvirka(s, palaty, posady, komu, p["палата"])
+    zapysaty(s)
+    istoriia(f"{k}: передано {komu}")
+    print(f"Передано. Доступ запрацює, коли {komu} увійде в систему наново.")
+    print(f"Відпустити: sudo kerovanist vidpustyty {k}   Повернути собі: sudo kerovanist povernuty {k}")
+
+
+def vidpustyty(a):
+    palaty, posady = sklad()
+    s = stan()
+    vlasnyk_pytaie(s)
+    k, p = posada(posady, a.posada)
+    trymaiut = s["посади"].get(k, [])
+    if s["власник"] not in trymaiut:
+        stop(f"Ти вже не тримаєш посаду «{p['назва']}».")
+    if len(trymaiut) < 2:
+        stop("Посада не може лишитися порожньою. Спершу передай її комусь.")
+    lyshaietsia = [x for x in trymaiut if x != s["власник"]]
+    zhoda(a, f"Ти відпускаєш посаду «{p['назва']}». Далі її тримає {', '.join(lyshaietsia)}.\n"
+             "Адміністратором цього комп'ютера ти лишаєшся і можеш повернути посаду будь-коли.")
+    s["посади"][k] = lyshaietsia
+    zvirka(s, palaty, posady, s["власник"], p["палата"])
+    zapysaty(s)
+    istoriia(f"{k}: {s['власник']} відпускає, тримає {', '.join(lyshaietsia)}")
+    print(f"Відпущено. Повернути: sudo kerovanist povernuty {k}")
+
+
+def povernuty(a):
+    palaty, posady = sklad()
+    s = stan()
+    vlasnyk_pytaie(s)
+    k, p = posada(posady, a.posada)
+    buly = s["посади"].get(k, [])
+    if buly == [s["власник"]]:
+        stop(f"Посада «{p['назва']}» і так лише в тебе.")
+    inshi = [x for x in buly if x != s["власник"]]
+    zhoda(a, f"Посада «{p['назва']}» повертається до тебе. {', '.join(inshi)} її втрачає.")
+    s["посади"][k] = [s["власник"]]
+    for khto in [s["власник"], *inshi]:
+        zvirka(s, palaty, posady, khto, p["палата"])
+    zapysaty(s)
+    istoriia(f"{k}: повернуто {s['власник']}, забрано в {', '.join(inshi)}")
+    print("Повернуто. Якщо людина зараз у системі, доступ зникне після її виходу.")
+
+
+def hist(a, vpustyty):
+    palaty, posady = sklad()
+    s = stan()
+    vlasnyk_pytaie(s)
+    if "vaibreiker" not in posady:
+        stop("У складі суду нема посади «vaibreiker», тож у другу палату пропускати нікому.")
+    druha = posady["vaibreiker"]["палата"]
+    khto = liudyna(a.khto) if vpustyty else a.khto
+    if khto == s["власник"]:
+        stop("Ти й так там.")
+    if (khto in s["гості"]) == vpustyty:
+        stop(f"{khto} уже в палаті." if vpustyty else f"{khto} і так не в списку пропущених.")
+    zhoda(a, f"{khto} {'отримає' if vpustyty else 'втратить'} доступ до палати «{palaty[druha]['назва']}».")
+    s["гості"] = s["гості"] + [khto] if vpustyty else [x for x in s["гості"] if x != khto]
+    zvirka(s, palaty, posady, khto, druha)
+    zapysaty(s)
+    istoriia(f"друга палата: {'пропущено' if vpustyty else 'виведено'} {khto}")
+    print("Готово. Зміна діє після наступного входу в систему.")
+
+
+def pokazaty_istoriiu(a):
+    print(ISTORIIA.read_text(encoding="utf-8") if ISTORIIA.exists() else "Історія порожня.", end="")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="kerovanist", description="Хто що тримає в суді")
+    p.set_defaults(f=pokazaty)
+    s = p.add_subparsers()
+
+    def kom(imia, f, dopomoha, *polia):
+        x = s.add_parser(imia, help=dopomoha)
+        for pole in polia:
+            x.add_argument(pole)
+        x.add_argument("--tak", action="store_true", help="не перепитувати")
+        x.set_defaults(f=f)
+        return x
+
+    kom("peredaty", peredaty, "дати посаду ще й іншій людині", "posada", "komu")
+    kom("vidpustyty", vidpustyty, "самому піти з посади", "posada")
+    kom("povernuty", povernuty, "забрати посаду назад", "posada")
+    kom("vpustyty", lambda a: hist(a, True), "пропустити людину в другу палату", "khto")
+    kom("vyvesty", lambda a: hist(a, False), "вивести людину з другої палати", "khto")
+    kom("istoriia", pokazaty_istoriiu, "що й коли змінювалось")
+    kom("perevirka", lambda a: sklad() and print("Склад суду прочитано, помилок нема."),
+        "перевірити sklad.conf")
+    kom("zasnuvaty", zasnuvaty, "створити палати (це робить інсталятор)").add_argument(
+        "--vlasnyk", required=True)
+    a = p.parse_args()
+    try:
+        a.f(a)
+    except subprocess.CalledProcessError as e:
+        stop(f"Система відмовила: {' '.join(e.cmd)} (код {e.returncode}).")
+
+
+if __name__ == "__main__":
+    main()

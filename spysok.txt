@@ -1,0 +1,49 @@
+# Що ставить інсталятор. Один рядок, один пакет:
+#   хто подає | для якого процесора | пакет | навіщо
+#
+# Процесор: vsi, amd64 (звичайний ПК, Mac з Intel) або arm64 (Linux на Mac з чипом Apple).
+# Не треба? Постав # на початку рядка. Треба ще щось? Допиши рядок із «kantseliariia».
+# Потім запусти інсталятор ще раз. Уже встановлене він сам не видаляє.
+
+# Суддя Claude. Джерело: downloads.claude.ai (Anthropic)
+claude        | vsi   | claude-code           | Claude Code у терміналі
+claude        | vsi   | claude-desktop        | програма Claude для Linux, бета
+
+# Суддя Microsoft. Джерела: packages.microsoft.com і cli.github.com (GitHub належить Microsoft)
+microsoft     | vsi   | code                  | Visual Studio Code, редактор
+microsoft     | vsi   | gh                    | GitHub у терміналі
+microsoft     | amd64 | microsoft-edge-stable | браузер Edge, для arm64 Microsoft його не випускає
+
+# Суддя Apple. Своїх програм для Linux Apple не дає, тож тут відкриті програми з Ubuntu.
+# Їх зробила спільнота, не Apple.
+apple         | vsi   | epiphany-browser      | браузер GNOME Web на WebKit, рушії Safari
+apple         | vsi   | libimobiledevice-utils | зв'язок з iPhone та iPad через кабель
+apple         | vsi   | ifuse                 | фото з iPhone як звичайна тека
+apple         | vsi   | usbmuxd               | служба, без якої iPhone не видно
+apple         | vsi   | heif-gdk-pixbuf       | відкриває фото HEIC з iPhone
+apple         | vsi   | heif-thumbnailer      | мініатюри HEIC у теках
+# apple       | vsi   | uxplay                | екран iPhone чи iPad на Linux через AirPlay
+
+# Поштовик. На Ubuntu це snap від Canonical і Thunderbird, на Mint і Debian пакет apt.
+poshta        | vsi   | thunderbird           | окремий поштовик під кожну скриньку
+
+# Канцелярія: тексти, код, навчання. Джерело: сама система
+kantseliariia | vsi   | git                   | історія змін
+kantseliariia | vsi   | python3               | мова твоїх скриптів і реєстру постанов
+kantseliariia | vsi   | python3-venv          | окремі середовища для Python
+kantseliariia | vsi   | pipx                  | програми на Python, кожна окремо
+kantseliariia | vsi   | jq                    | читає JSON
+kantseliariia | vsi   | ripgrep               | швидкий пошук у текстах
+kantseliariia | vsi   | pandoc                | перетворює Markdown, Word, HTML
+kantseliariia | vsi   | ffmpeg                | відео й звук
+kantseliariia | vsi   | libreoffice           | документи без інтернету, відкриває файли Word
+kantseliariia | vsi   | libreoffice-l10n-uk   | LibreOffice українською
+kantseliariia | vsi   | hunspell-uk           | перевірка правопису, українська
+kantseliariia | vsi   | hunspell-en-gb        | перевірка правопису, англійська
+kantseliariia | vsi   | hunspell-nl           | перевірка правопису, нідерландська
+kantseliariia | vsi   | hunspell-de-de        | перевірка правопису, німецька
+kantseliariia | vsi   | fonts-paratype        | PT Serif і PT Sans
+kantseliariia | vsi   | language-pack-uk      | система українською
+kantseliariia | vsi   | language-pack-gnome-uk | робочий стіл українською
+# kantseliariia | vsi | goldendict-ng         | словники
+# kantseliariia | vsi | nodejs                | JavaScript поза браузером

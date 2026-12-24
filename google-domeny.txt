@@ -1,0 +1,30 @@
+# Працює лише з ключем --blok-google. Без нього цей файл ні на що не впливає.
+# Увага: разом із цим перестануть відкриватися твої Gmail, Drive і YouTube.
+google.com
+www.google.com
+accounts.google.com
+mail.google.com
+imap.gmail.com
+smtp.gmail.com
+drive.google.com
+docs.google.com
+calendar.google.com
+maps.google.com
+play.google.com
+news.google.com
+gemini.google.com
+www.google.com.ua
+www.google.nl
+gmail.com
+www.gmail.com
+youtube.com
+www.youtube.com
+m.youtube.com
+youtu.be
+google-analytics.com
+www.google-analytics.com
+www.googletagmanager.com
+doubleclick.net
+ad.doubleclick.net
+googleads.g.doubleclick.net
+pagead2.googlesyndication.com
